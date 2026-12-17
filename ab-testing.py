@@ -1,17 +1,20 @@
-import pandas as pd
+from pathlib import Path
+
 import matplotlib.pyplot as plt
-import seaborn as sns
-import statsmodels.stats.api as sms
-from scipy.stats import ttest_1samp, shapiro, levene, ttest_ind, mannwhitneyu, pearsonr, spearmanr, \
-    kendalltau, f_oneway, kruskal
+import numpy as np
+import pandas as pd
+from scipy.stats import levene, mannwhitneyu, shapiro, ttest_ind
 
-df = pd.read_csv(r"data/KAG_conversion_data.csv", encoding= 'unicode_escape')
+ALPHA = 0.05
+GROUP_A, GROUP_B = 936, 916
+METRIC = "Impressions"
+PROJECT_DIR = Path(__file__).parent
+DATA_PATH = PROJECT_DIR / "data" / "KAG_conversion_data.csv"
 
-# To understand the "check_df" function can be used to decide what should we do about the data.
 
 def check_df(dataframe, head=5):
     print("########## Info #############")
-    print(dataframe.info())
+    dataframe.info()
     print("########## Shape #############")
     print(dataframe.shape)
     print("########## Data Types #############")
@@ -22,75 +25,71 @@ def check_df(dataframe, head=5):
     print(dataframe.tail(head))
     print("########## Null Values of Data #############")
     print(dataframe.isnull().sum())
-    print("########## Describe of the Numerical Datas #############")
+    print("########## Describe of the Numerical Data #############")
     print(dataframe.describe([0, 0.05, 0.50, 0.95, 0.99, 1]).T)
 
-check_df(df)
 
-# Let see the general distribution of the numerical variables
+def decision(p_value):
+    return "Reject H0" if p_value < ALPHA else "Cannot reject H0"
 
-axList = df.hist(bins=20, figsize = (15, 15))
-plt.show()
 
-# Preparation of the Data
+def cliffs_delta(a, b):
+    """Effect size: -1 to 1. 0 means no difference between groups."""
+    greater = np.sum(a[:, None] > b[None, :])
+    less = np.sum(a[:, None] < b[None, :])
+    return (greater - less) / (len(a) * len(b))
 
-# dropna() command will help to drop the null values from the data.
-print(df.shape)
-print(df.isnull().sum())
-df.dropna(inplace = True)
 
-# Let check the data
-print(df.describe().T)
+def main():
+    df = pd.read_csv(DATA_PATH, encoding="unicode_escape")
+    check_df(df)
 
-#----------A/B Testing Model Process--------
+    df.hist(bins=20, figsize=(15, 15))
+    plt.tight_layout()
+    plt.savefig(PROJECT_DIR / "Hist.png", dpi=120)
+    plt.show()
 
-# Assumption Control
+    print(f"Rows before dropna: {len(df)}")
+    df = df.dropna()
+    print(f"Rows after dropna: {len(df)}")
 
-####################################
-# 1. Normal Distribution
-####################################
+    a = df.loc[df["xyz_campaign_id"] == GROUP_A, METRIC].to_numpy()
+    b = df.loc[df["xyz_campaign_id"] == GROUP_B, METRIC].to_numpy()
 
-# H0: Normal distribution assumption is true.
-# H1: False.
+    # 1. Normality (Shapiro-Wilk) for each group
+    # H0: data is normally distributed.
+    shapiro_a = shapiro(a)
+    shapiro_b = shapiro(b)
+    print(f"Normality, campaign {GROUP_A}: stat={shapiro_a.statistic:.4f}, "
+          f"p={shapiro_a.pvalue:.4g} -> {decision(shapiro_a.pvalue)}")
+    print(f"Normality, campaign {GROUP_B}: stat={shapiro_b.statistic:.4f}, "
+          f"p={shapiro_b.pvalue:.4g} -> {decision(shapiro_b.pvalue)}")
+    normal = shapiro_a.pvalue >= ALPHA and shapiro_b.pvalue >= ALPHA
 
-# If p-value < 0.05, H0 = Reject
-# If p-value > 0.05 H0 = Cannot Reject.
+    # 2. Equal variances (Levene's test)
+    # H0: variances are equal.
+    lev = levene(a, b)
+    print(f"Equal variances: stat={lev.statistic:.4f}, "
+          f"p={lev.pvalue:.4g} -> {decision(lev.pvalue)}")
+    equal_var = lev.pvalue >= ALPHA
 
-# Normal Distribution control for Id 939
+    # 3. Choose the hypothesis test from the assumption results
+    if normal:
+        test_name = "Student's t-test" if equal_var else "Welch's t-test"
+        result = ttest_ind(a, b, equal_var=equal_var)
+    else:
+        test_name = "Mann-Whitney U test"
+        result = mannwhitneyu(a, b, alternative="two-sided")
 
-test_stat, pvalue = shapiro(df.loc[df["xyz_campaign_id"] == 936, "Impressions"])
-print("Test Stat = %.4f, p-value = %.4f" % (test_stat, pvalue))
+    print(f"\nTest used: {test_name}")
+    print(f"Test statistic = {result.statistic:.4f}, p-value = {result.pvalue:.4g}")
+    print(f"Decision (alpha = {ALPHA}): {decision(result.pvalue)}")
 
-# Normal Distribution control for Id 1178
+    # 4. Effect size and descriptive comparison
+    print(f"\nMedian campaign {GROUP_A}: {np.median(a):.0f}")
+    print(f"Median campaign {GROUP_B}: {np.median(b):.0f}")
+    print(f"Cliff's delta: {cliffs_delta(a, b):.3f}")
 
-test_stat, pvalue = shapiro(df.loc[df["xyz_campaign_id"] == 916, "Impressions"])
-print("Test Stat = %.4f, p-value = %.4f" % (test_stat, pvalue))
 
-# According to p-values, H0 = Reject
-
-####################################
-# Variance Homogeneity Assumption:
-####################################
-
-# H0: Variance is homogeneous.
-# H1: Variance is not homogeneous.
-
-# If p-value < 0.05, H0 = Reject
-# If p-value > 0.05 H0 = Cannot Reject.
-
-test_stat, pvalue = levene(df.loc[df["xyz_campaign_id"] == 936, "Impressions"],
-                            df.loc[df["xyz_campaign_id"] == 916, "Impressions"])
-print("Test Stat = %.4f, p-value = %.4f" % (test_stat, pvalue))
-
-# According to p-values, H0 =  Cannot Reject
-
-####################################
-# Apply of the Hypothesis:
-####################################
-
-test_stat, pvalue = mannwhitneyu(df.loc[df["xyz_campaign_id"] == 936, "Impressions"],
-                            df.loc[df["xyz_campaign_id"] == 916, "Impressions"])
-print("Test Stat = %.4f, p-value = %.4f" % (test_stat, pvalue))
-
-# If p-value < 0.05, H0 = Reject
-# If p-value > 0.05 H0 = Cannot Reject.
+if __name__ == "__main__":
+    main()
